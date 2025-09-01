@@ -5,7 +5,7 @@ use near_sdk::{
     json_types::U128,
     near, require,
     serde_json::{self, json},
-    AccountId, Allowance, Gas, NearToken, PanicOnDefault, Promise, PromiseError, PromiseOrValue,
+    AccountId, Allowance, Gas, NearToken, Promise, PromiseError, PromiseOrValue,
     PublicKey,
 };
 use std::collections::HashMap;
@@ -43,7 +43,7 @@ pub static BURROWLAND_CONTRACT_ID: Lazy<AccountId> = Lazy::new(|| {
     }
 
     #[cfg(not(feature = "test"))]
-    "contract.main.burrow.near".parse().unwrap()
+    "br.private-mainnet.ref-dev-team.near".parse().unwrap()
 });
 
 // map(token_id, extra_decimals)
@@ -69,22 +69,18 @@ pub static TOKEN_WHITELIST: Lazy<HashMap<AccountId, u8>> = Lazy::new(|| {
 });
 
 #[near(contract_state)]
-#[derive(PanicOnDefault)]
+#[derive(Default)]
 pub struct Contract {
-    pub user_id: String,
+    pub user_id: Option<String>,
     pub operation_key: Option<String>,
     pub nonce: u32,
 }
 
 #[near]
 impl Contract {
-    #[init]
-    pub fn new(user_id: String) -> Self {
-        Self {
-            user_id,
-            operation_key: None,
-            nonce: 0,
-        }
+    #[private]
+    pub fn update_user_id(&mut self, user_id: String) {
+        self.user_id = Some(user_id);
     }
 }
 
@@ -204,7 +200,7 @@ impl FungibleTokenReceiver for Contract {
             let intents_msg: IntentsMsg =
                 serde_json::from_str(&msg).expect("Can't parse IntentsMsg");
             require!(
-                self.user_id == intents_msg.user_id,
+                self.user_id == Some(intents_msg.user_id),
                 "user_id is inconsistent with the stored state"
             );
 
@@ -293,7 +289,7 @@ pub enum BusinessActionType {
 
 #[near(serializers = [json])]
 pub struct Metadata {
-    pub user_id: String,
+    pub user_id: Option<String>,
     pub operation_key: Option<String>,
     pub nonce: u32,
 }
@@ -450,6 +446,8 @@ impl Contract {
     pub fn internal_get_ecosystem(&self) -> Ecosystem {
         let (prefix, address_or_pk) = self
             .user_id
+            .as_ref()
+            .expect("user_id is empty")
             .split_once(',')
             .expect("Invalid user_id format");
         match prefix {
