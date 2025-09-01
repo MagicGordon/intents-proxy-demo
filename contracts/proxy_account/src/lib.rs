@@ -5,8 +5,7 @@ use near_sdk::{
     json_types::U128,
     near, require,
     serde_json::{self, json},
-    AccountId, Allowance, Gas, NearToken, Promise, PromiseError, PromiseOrValue,
-    PublicKey,
+    AccountId, Allowance, Gas, NearToken, Promise, PromiseError, PromiseOrValue, PublicKey,
 };
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -160,7 +159,7 @@ impl FungibleTokenReceiver for Contract {
         msg: String,
     ) -> PromiseOrValue<U128> {
         let token_id = env::predecessor_account_id();
-        let _extra_decimals = TOKEN_WHITELIST
+        let extra_decimals = TOKEN_WHITELIST
             .get(&token_id)
             .expect("Unsupported token, please check the token whitelist.");
         if sender_id == *BURROWLAND_CONTRACT_ID {
@@ -239,8 +238,10 @@ impl FungibleTokenReceiver for Contract {
                             actions: vec![Action::Repay(AssetAmount {
                                 token_id,
                                 amount: None,
-                                // amount: Some(U128(amount.0 * 10u128.pow(*extra_decimals as u32))),
-                                max_amount: None,
+                                max_amount: Some(U128(
+                                    amount.0 * 10u128.pow(*extra_decimals as u32),
+                                )),
+                                // max_amount: Some(amount),
                             })],
                         })
                         .unwrap(),
@@ -279,9 +280,17 @@ pub enum BusinessActionType {
         target_account_id: AccountId,
         nonce: u32,
     },
-    Withdraw {
+    WithdrawCollateral {
         token_id: AccountId,
-        amount: U128,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        amount: Option<U128>,
+        target_account_id: AccountId,
+        nonce: u32,
+    },
+    WithdrawSupply {
+        token_id: AccountId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        amount: Option<U128>,
         target_account_id: AccountId,
         nonce: u32,
     },
@@ -370,9 +379,9 @@ impl Contract {
                     "execute_with_pyth".to_string(),
                     json!({
                         "actions": [
-                            Action::Borrow(AssetAmount { token_id: token_id.clone(), amount: Some(amount), max_amount:None }),
+                            Action::Borrow(AssetAmount { token_id: token_id.clone(), amount: Some(amount), max_amount: None }),
                             Action::ClientEchoWithdraw{
-                                asset_amount: AssetAmount { token_id, amount: None, max_amount:None },
+                                asset_amount: AssetAmount { token_id, amount: None, max_amount: Some(amount) },
                                 client_echo: serde_json::to_string(&TokenReceiverMsg::ClientEcho(target_account_id)).unwrap()
                             }
                         ]
@@ -384,7 +393,7 @@ impl Contract {
                     Default::default(),
                 )
             }
-            BusinessActionType::Withdraw {
+            BusinessActionType::WithdrawCollateral {
                 token_id,
                 amount,
                 target_account_id,
@@ -396,9 +405,34 @@ impl Contract {
                     "execute_with_pyth".to_string(),
                     json!({
                         "actions": [
-                            Action::DecreaseCollateral(AssetAmount { token_id: token_id.clone(), amount: None, max_amount: Some(amount) }),
+                            Action::DecreaseCollateral(AssetAmount { token_id: token_id.clone(), amount, max_amount: None }),
                             Action::ClientEchoWithdraw{
-                                asset_amount: AssetAmount { token_id, amount: None, max_amount:None },
+                                asset_amount: AssetAmount { token_id, amount: None, max_amount: amount },
+                                client_echo: serde_json::to_string(&TokenReceiverMsg::ClientEcho(target_account_id)).unwrap()
+                            }
+                        ]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                    NearToken::from_yoctonear(1),
+                    Gas::from_gas(0),
+                    Default::default(),
+                )
+            }
+            BusinessActionType::WithdrawSupply {
+                token_id,
+                amount,
+                target_account_id,
+                nonce,
+            } => {
+                require!(nonce == self.nonce, "Invalid nonce");
+                self.nonce += 1;
+                Promise::new(BURROWLAND_CONTRACT_ID.clone()).function_call_weight(
+                    "execute_with_pyth".to_string(),
+                    json!({
+                        "actions": [
+                            Action::ClientEchoWithdraw{
+                                asset_amount: AssetAmount { token_id, amount: None, max_amount: amount },
                                 client_echo: serde_json::to_string(&TokenReceiverMsg::ClientEcho(target_account_id)).unwrap()
                             }
                         ]
@@ -512,7 +546,7 @@ fn generate_evm_account() {
 }
 
 #[test]
-fn sign_evm_withdraw_message() {
+fn sign_evm_withdraw_supply_message() {
     use alloy::signers::SignerSync;
     // let add = Address::from_str("0x8bb758c6f42e116037bec5187e97e088c85ee915").unwrap();
     let bytes: [u8; 32] =
@@ -526,11 +560,39 @@ fn sign_evm_withdraw_message() {
     // let message = b"hello alloy!";
     let signature = signer
         .sign_message_sync(
-            &serde_json::to_string(&BusinessActionType::Withdraw {
+            &serde_json::to_string(&BusinessActionType::WithdrawSupply {
+                token_id: "usdcc.fakes.testnet".parse().unwrap(),
+                amount: None,
+                target_account_id: "mock_intents.testnet".parse().unwrap(),
+                nonce: 7,
+            })
+            .unwrap()
+            .into_bytes(),
+        )
+        .unwrap();
+    println!("{:?}", hex::encode(signature.as_bytes()));
+}
+
+#[test]
+fn sign_evm_withdraw_collateral_message() {
+    use alloy::signers::SignerSync;
+    // let add = Address::from_str("0x8bb758c6f42e116037bec5187e97e088c85ee915").unwrap();
+    let bytes: [u8; 32] =
+        hex::decode("afc80adfd6c6fda22f966dfde487bff7eb72d98cdbde8b49876e6f33e39ff712")
+            .unwrap()
+            .try_into()
+            .expect("must be 32 bytes");
+    let signer =
+        alloy_signer_local::PrivateKeySigner::from_bytes(&alloy::primitives::B256::from(bytes))
+            .unwrap();
+    // let message = b"hello alloy!";
+    let signature = signer
+        .sign_message_sync(
+            &serde_json::to_string(&BusinessActionType::WithdrawCollateral {
                 token_id: "usdtt.fakes.testnet".parse().unwrap(),
-                amount: U128(100000000544848262688),
-                target_account_id: "dev-1702352304469-22165716719418".parse().unwrap(),
-                nonce: 9,
+                amount: Some(U128(100000000000000000000)),
+                target_account_id: "mock_intents.testnet".parse().unwrap(),
+                nonce: 8,
             })
             .unwrap()
             .into_bytes(),
@@ -556,9 +618,9 @@ fn sign_evm_borrow_message() {
         .sign_message_sync(
             &serde_json::to_string(&BusinessActionType::Borrow {
                 token_id: "usdcc.fakes.testnet".parse().unwrap(),
-                amount: U128(100000000000000000000),
+                amount: U128(10000000000000000000),
                 target_account_id: "mock_intents.testnet".parse().unwrap(),
-                nonce: 6,
+                nonce: 5,
             })
             .unwrap()
             .into_bytes(),
@@ -624,9 +686,9 @@ fn generate_intents_msg() {
 fn generate_business_action_type() {
     println!(
         "{}",
-        serde_json::to_string(&BusinessActionType::Withdraw {
+        serde_json::to_string(&BusinessActionType::WithdrawCollateral {
             token_id: "usdtt.fakes.testnet".parse().unwrap(),
-            amount: U128(200000000544848262688),
+            amount: None,
             target_account_id: "mock_intents.testnet".parse().unwrap(),
             nonce: 0,
         })
