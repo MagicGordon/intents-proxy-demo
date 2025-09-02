@@ -42,7 +42,7 @@ pub static BURROWLAND_CONTRACT_ID: Lazy<AccountId> = Lazy::new(|| {
     }
 
     #[cfg(not(feature = "test"))]
-    "br.private-mainnet.ref-dev-team.near".parse().unwrap()
+    "contract.main.burrow.near".parse().unwrap()
 });
 
 // map(token_id, extra_decimals)
@@ -337,6 +337,7 @@ impl Contract {
         self.internal_update_operation_key(&Some(operation_key));
     }
 
+    #[private]
     pub fn business_action(
         &mut self,
         business_action_type: BusinessActionType,
